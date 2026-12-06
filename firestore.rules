@@ -1,0 +1,189 @@
+rules_version = '2';
+
+// ============================================================================
+// Obsidian Firebase Sync - Cloud Firestore Security Rules
+// ============================================================================
+//
+// All user data is strictly private and isolated per authenticated Firebase
+// user (`request.auth.uid == userId`). No cross-user or public access is
+// permitted anywhere in the database.
+//
+// Users can inspect this file and copy it into:
+//   Firebase Console -> Firestore Database -> Rules
+// or deploy it with the Firebase CLI (`firebase deploy --only firestore:rules`).
+//
+// ============================================================================
+// Assumed Data Model
+// ============================================================================
+//
+// Collection: /users/{userId}/files/{fileId}
+// Document ID: 64-character lowercase hex SHA-256 hash of the vault file path
+//              (`^[a-f0-9]{64}$`)
+// Fields (all 10 required; no extra fields allowed):
+//   - path:        string    (required, immutable on update, length 1..1024)
+//   - content:     string    (required, length 0..950000; empty allowed for empty notes or tombstones)
+//   - encoding:    string    (required, enum: 'utf8' | 'base64')
+//   - contentHash: string    (required, 64-char lowercase hex SHA-256: ^[a-f0-9]{64}$)
+//   - size:        int       (required, 0..950000)
+//   - mtime:       int       (required, >= 0, epoch milliseconds)
+//   - deleted:     bool      (required, soft-delete tombstone flag)
+//   - updatedBy:   string    (required, length 1..128, device identifier)
+//   - updatedAt:   timestamp (required, last modification timestamp)
+//   - version:     int       (required, >= 1; must equal resource.data.version + 1 on update)
+//
+// Collection: /users/{userId}/devices/{deviceId}
+// Document ID: 4..128 alphanumeric, underscore, or hyphen characters
+//              (`^[a-zA-Z0-9_-]{4,128}$`)
+// Fields (all 3 required; no extra fields allowed):
+//   - deviceName:  string    (required, length 1..100)
+//   - platform:    string    (required, length 1..40)
+//   - lastSeenAt:  timestamp (required)
+//
+// ============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ========================================================================
+    // Helper Functions
+    // ========================================================================
+
+    // Check if the request comes from an authenticated Firebase user.
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the user-scoped path.
+    //
+    // Optional hardening: If you use Email/Password authentication and want
+    // to require a verified email address before allowing sync, replace the
+    // return line below with:
+    //   return isAuthenticated()
+    //     && request.auth.uid == userId
+    //     && request.auth.token.email_verified == true;
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Verify all required fields are present in the incoming document.
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Verify no unexpected or arbitrary fields exist in the incoming document.
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate that a field is a string within [minLen, maxLen].
+    function validStringLength(field, minLen, maxLen) {
+      return request.resource.data[field] is string
+        && request.resource.data[field].size() >= minLen
+        && request.resource.data[field].size() <= maxLen;
+    }
+
+    // Validate a 64-character lowercase hexadecimal SHA-256 string.
+    function isValidSha256(value) {
+      return value is string && value.matches('^[a-f0-9]{64}$');
+    }
+
+    // Validate file document ID (SHA-256 hex digest of the file path).
+    function isValidFileId(fileId) {
+      return fileId.matches('^[a-f0-9]{64}$');
+    }
+
+    // Validate device document ID.
+    function isValidDeviceId(deviceId) {
+      return deviceId.matches('^[a-zA-Z0-9_-]{4,128}$');
+    }
+
+    // ========================================================================
+    // Domain Validators (enforced on BOTH create and update)
+    // ========================================================================
+
+    function isValidFile(data) {
+      let allowedFields = [
+        'path',
+        'content',
+        'encoding',
+        'contentHash',
+        'size',
+        'mtime',
+        'deleted',
+        'updatedBy',
+        'updatedAt',
+        'version'
+      ];
+
+      return hasOnlyAllowedFields(allowedFields)
+        && hasRequiredFields(allowedFields)
+        && validStringLength('path', 1, 1024)
+        && validStringLength('content', 0, 950000)
+        && data.encoding is string
+        && data.encoding in ['utf8', 'base64']
+        && isValidSha256(data.contentHash)
+        && data.size is int
+        && data.size >= 0
+        && data.size <= 950000
+        && data.mtime is int
+        && data.mtime >= 0
+        && data.deleted is bool
+        && validStringLength('updatedBy', 1, 128)
+        && data.updatedAt is timestamp
+        && data.version is int
+        && data.version >= 1;
+    }
+
+    function isValidDevice(data) {
+      let allowedFields = [
+        'deviceName',
+        'platform',
+        'lastSeenAt'
+      ];
+
+      return hasOnlyAllowedFields(allowedFields)
+        && hasRequiredFields(allowedFields)
+        && validStringLength('deviceName', 1, 100)
+        && validStringLength('platform', 1, 40)
+        && data.lastSeenAt is timestamp;
+    }
+
+    // ========================================================================
+    // User-Scoped Sync Collections
+    // ========================================================================
+
+    match /users/{userId} {
+      // Synced vault files and soft-delete tombstones
+      match /files/{fileId} {
+        allow read, delete: if isOwner(userId);
+
+        allow create: if isOwner(userId)
+          && isValidFileId(fileId)
+          && isValidFile(request.resource.data);
+
+        allow update: if isOwner(userId)
+          && isValidFileId(fileId)
+          && isValidFile(request.resource.data)
+          && request.resource.data.path == resource.data.path
+          && request.resource.data.version == resource.data.version + 1;
+      }
+
+      // Registered Obsidian sync devices
+      match /devices/{deviceId} {
+        allow read, delete: if isOwner(userId);
+
+        allow create, update: if isOwner(userId)
+          && isValidDeviceId(deviceId)
+          && isValidDevice(request.resource.data);
+      }
+    }
+
+    // ========================================================================
+    // Default Deny
+    // ========================================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

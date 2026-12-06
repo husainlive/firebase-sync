@@ -1,0 +1,160 @@
+.fbsync-statusbar {
+  cursor: pointer;
+}
+
+.fbsync-settings .fbsync-subtitle {
+  color: var(--text-muted);
+  margin-top: -6px;
+  margin-bottom: 10px;
+}
+
+.fbsync-disclaimer {
+  background: rgba(var(--color-orange-rgb), 0.14);
+  border: 1px solid rgba(var(--color-orange-rgb), 0.4);
+  border-radius: 6px;
+  padding: 8px 12px;
+  margin-bottom: 14px;
+  font-size: var(--font-ui-small);
+  color: var(--text-normal);
+}
+
+.fbsync-status-card {
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin-bottom: 20px;
+}
+
+.fbsync-status-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.fbsync-status-item {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--font-ui-small);
+}
+
+.fbsync-label {
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.fbsync-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--font-ui-smaller);
+}
+
+.fbsync-badge-ok {
+  background: rgba(var(--color-green-rgb), 0.16);
+  color: var(--text-success);
+}
+
+.fbsync-badge-warn {
+  background: rgba(var(--color-orange-rgb), 0.18);
+  color: var(--text-warning);
+}
+
+.fbsync-badge-muted {
+  background: var(--background-modifier-hover);
+  color: var(--text-muted);
+}
+
+.fbsync-status-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.fbsync-wide-input {
+  width: 280px;
+}
+
+.fbsync-textarea-code {
+  width: 320px;
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+}
+
+.fbsync-rules-box {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  overflow: hidden;
+  margin: 10px 0 14px 0;
+  background: var(--background-primary-alt);
+}
+
+.fbsync-rules-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 12px;
+  background: var(--background-secondary);
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.fbsync-rules-title {
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-small);
+  font-weight: 600;
+}
+
+.fbsync-rules-pre {
+  margin: 0;
+  padding: 12px;
+  max-height: 300px;
+  overflow: auto;
+  font-family: var(--font-monospace);
+  font-size: 12px;
+  line-height: 1.45;
+  user-select: text;
+}
+
+.fbsync-guide-details {
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin-bottom: 20px;
+}
+
+.fbsync-guide-summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: var(--font-ui-medium);
+  color: var(--text-normal);
+}
+
+.fbsync-guide-body {
+  margin-top: 10px;
+  font-size: var(--font-ui-small);
+  line-height: 1.5;
+}
+
+.fbsync-guide-body h4 {
+  margin: 12px 0 6px 0;
+  font-size: var(--font-ui-small);
+  color: var(--text-normal);
+}
+
+.fbsync-guide-body ol {
+  margin: 0;
+  padding-left: 20px;
+}
+
+.fbsync-guide-body li {
+  margin-bottom: 4px;
+}
+
+.fbsync-guide-note {
+  margin: 4px 0 0 0;
+  color: var(--text-muted);
+}
