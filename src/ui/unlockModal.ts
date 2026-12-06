@@ -63,7 +63,7 @@ export class UnlockConfigModal extends Modal {
         .addButton((btn) => {
           btn
             .setButtonText("Forgot password? Remove config")
-            .setWarning()
+            .setDestructive()
             .onClick(() => {
               this.confirmingReset = true;
               this.render();
@@ -95,7 +95,7 @@ export class UnlockConfigModal extends Modal {
       .addButton((btn) => {
         btn
           .setButtonText("Confirm remove and restart setup")
-          .setWarning()
+          .setDestructive()
           .onClick(async () => {
             await this.plugin.clearStoredConfig();
             this.password = "";

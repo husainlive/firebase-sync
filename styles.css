@@ -2,10 +2,23 @@
   cursor: pointer;
 }
 
-.fbsync-settings .fbsync-subtitle {
+.fbsync-block-row {
+  display: block;
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+.fbsync-subtitle {
   color: var(--text-muted);
-  margin-top: -6px;
+  margin-top: 0;
   margin-bottom: 10px;
+}
+
+.fbsync-guide-step-title {
+  margin: 12px 0 6px 0;
+  font-weight: 600;
+  font-size: var(--font-ui-small);
+  color: var(--text-normal);
 }
 
 .fbsync-disclaimer {
@@ -137,11 +150,6 @@
   margin-top: 10px;
   font-size: var(--font-ui-small);
   line-height: 1.5;
-}
-
-.fbsync-guide-body .setting-item-heading {
-  padding: 10px 0 4px 0;
-  border-top: none;
 }
 
 .fbsync-guide-body ol {
