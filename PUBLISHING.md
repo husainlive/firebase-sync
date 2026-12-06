@@ -1,6 +1,6 @@
 # Publishing to the Obsidian Community Plugin Directory
 
-This repository is configured for submission to `obsidianmd/obsidian-releases`.
+This repository is prepared for submission on the **Obsidian Community Developer Dashboard** (`https://community.obsidian.md`).
 
 ## Pre-Submission Checklist
 
@@ -10,33 +10,14 @@ This repository is configured for submission to `obsidianmd/obsidian-releases`.
 - [x] `LICENSE` (MIT) and `README.md` exist at the repository root.
 - [x] `.github/workflows/release.yml` automatically builds and attaches `main.js`, `manifest.json`, and `styles.css` to GitHub Releases.
 - [x] `"author"` and `"authorUrl"` in `manifest.json` point to `husainlive` and `https://github.com/husainlive/firebase-sync`.
+- [x] GitHub Release `1.0.0` is published with `main.js`, `manifest.json`, and `styles.css`.
 
-## Steps to Publish
+## Submitting on community.obsidian.md
 
-1. **Create a public GitHub repository** (`https://github.com/husainlive/firebase-sync`).
-2. **Push the repository and create tag `1.0.0`** (must match `manifest.json` `"version"` without a `v` prefix):
-   ```bash
-   git init
-   git add .
-   git commit -m "Initial release 1.0.0"
-   git branch -M main
-   git remote add origin https://github.com/husainlive/firebase-sync.git
-   git push -u origin main
-   git tag 1.0.0
-   git push origin 1.0.0
-   ```
-3. **Verify the GitHub Release**:
-   Wait for the `Release Obsidian Plugin` GitHub Action to finish and confirm `main.js`, `manifest.json`, and `styles.css` are attached to release `1.0.0`.
-4. **Open a Pull Request on `obsidianmd/obsidian-releases`**:
-   - Fork `https://github.com/obsidianmd/obsidian-releases`.
-   - Edit `community-plugins.json` and insert the entry below in **alphabetical order by `id`** (under `"firebase-sync"`):
-     ```json
-     {
-       "id": "firebase-sync",
-       "name": "Firebase Sync",
-       "author": "husainlive",
-       "description": "Sync your vault privately across devices using your own Firebase project with strict per-user Firestore security rules.",
-       "repo": "husainlive/firebase-sync"
-     }
-     ```
-   - Open the Pull Request and follow the PR template checklist.
+1. Go to [https://community.obsidian.md](https://community.obsidian.md) and **Sign in** with your Obsidian account.
+2. Open your account profile settings, go to the **GitHub** section, and **Connect** your `husainlive` GitHub account.
+3. Open **Plugins** in your dashboard and submit the repository:
+   - **Repository:** `husainlive/firebase-sync`
+   - **Plugin ID:** `firebase-sync`
+   - **Release tag:** `1.0.0`
+4. Obsidian's automated review will scan release `1.0.0` (`main.js`, `manifest.json`, `styles.css`) and publish the plugin listing upon passing.
