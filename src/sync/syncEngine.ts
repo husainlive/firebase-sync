@@ -60,9 +60,11 @@ export class SyncEngine {
   async sync(
     uid: string,
     settings: FirebaseSyncSettings,
-    platform: string
+    platform: string,
+    extraExcludePatterns: string[] = []
   ): Promise<SyncExecutionResult> {
     const startTime = Date.now();
+    const excludePatterns = [...settings.excludePatterns, ...extraExcludePatterns];
     const summary: SyncSummary = {
       uploaded: 0,
       downloaded: 0,
@@ -95,7 +97,7 @@ export class SyncEngine {
     for (const entry of localEntries) {
       const normalized = normalizeVaultPath(entry.path);
       existingLocalPaths.add(normalized);
-      if (isPathExcluded(normalized, settings.excludePatterns)) {
+      if (isPathExcluded(normalized, excludePatterns)) {
         continue;
       }
       localMap.set(normalized, { ...entry, path: normalized });
@@ -104,7 +106,7 @@ export class SyncEngine {
     const remoteMap = new Map<string, RemoteVaultFile>();
     for (const remoteFile of remoteList) {
       const normalized = normalizeVaultPath(remoteFile.path);
-      if (isPathExcluded(normalized, settings.excludePatterns)) {
+      if (isPathExcluded(normalized, excludePatterns)) {
         continue;
       }
       remoteMap.set(normalized, { ...remoteFile, path: normalized });
@@ -119,7 +121,7 @@ export class SyncEngine {
     const sortedPaths = Array.from(allPaths).sort((a, b) => a.localeCompare(b));
 
     for (const path of sortedPaths) {
-      if (isPathExcluded(path, settings.excludePatterns)) {
+      if (isPathExcluded(path, excludePatterns)) {
         continue;
       }
 

@@ -34,7 +34,7 @@ export async function sha256Hex(input: string | Uint8Array): Promise<string> {
     typeof input === "string" ? new TextEncoder().encode(input) : input;
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", copy);
+  const digest = await crypto.subtle.digest("SHA-256", copy);
   const view = new Uint8Array(digest);
   let hex = "";
   for (let i = 0; i < view.length; i++) {
@@ -68,7 +68,7 @@ export function base64ToUint8Array(base64: string): Uint8Array {
 
 export function generateDeviceId(): string {
   const bytes = new Uint8Array(12);
-  globalThis.crypto.getRandomValues(bytes);
+  crypto.getRandomValues(bytes);
   let hex = "";
   for (let i = 0; i < bytes.length; i++) {
     hex += bytes[i].toString(16).padStart(2, "0");

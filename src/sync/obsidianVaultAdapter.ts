@@ -6,11 +6,20 @@ export class ObsidianVaultAdapter implements VaultAdapter {
   constructor(private readonly app: App) {}
 
   async listFiles(): Promise<VaultFileEntry[]> {
-    return this.app.vault.getFiles().map((file) => ({
-      path: normalizePath(file.path),
-      mtime: file.stat.mtime,
-      size: file.stat.size,
-    }));
+    const configPrefix = `${normalizePath(this.app.vault.configDir)}/`;
+    const configDir = normalizePath(this.app.vault.configDir);
+
+    return this.app.vault
+      .getFiles()
+      .map((file) => ({
+        path: normalizePath(file.path),
+        mtime: file.stat.mtime,
+        size: file.stat.size,
+      }))
+      .filter(
+        (entry) =>
+          entry.path !== configDir && !entry.path.startsWith(configPrefix)
+      );
   }
 
   async readText(path: string): Promise<string> {
@@ -55,7 +64,7 @@ export class ObsidianVaultAdapter implements VaultAdapter {
     const normalized = normalizePath(path);
     const existing = this.app.vault.getAbstractFileByPath(normalized);
     if (existing instanceof TFile) {
-      await this.app.vault.trash(existing, false);
+      await this.app.fileManager.trashFile(existing);
     }
   }
 

@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   decryptFirebaseConfig,
+  decryptFirebaseSecrets,
   encryptFirebaseConfig,
   isEncryptedConfigEnvelope,
+  reencryptWithSessionKey,
 } from "../src/utils/configCrypto";
-import { FirebaseWebConfig } from "../src/types";
+import { FirebaseWebConfig, StoredAuthSession } from "../src/types";
 
 const sampleConfig: FirebaseWebConfig = {
   apiKey: "AIzaSySecretTestKey123",
@@ -40,6 +42,43 @@ describe("configCrypto", () => {
   it("enforces minimum password length", async () => {
     await expect(encryptFirebaseConfig(sampleConfig, "12345")).rejects.toThrow(
       "Encryption password must be at least 6 characters."
+    );
+  });
+
+  it("encrypts, restores, and re-encrypts auth session using sessionKey", async () => {
+    const authSession: StoredAuthSession = {
+      uid: "user-123",
+      email: "user@example.com",
+      emailVerified: true,
+      refreshToken: "refresh-token-secret",
+    };
+
+    const envelope = await encryptFirebaseConfig(
+      sampleConfig,
+      "my-strong-password",
+      authSession
+    );
+    expect(envelope.ciphertext).not.toContain("refresh-token-secret");
+
+    const secrets = await decryptFirebaseSecrets(envelope, "my-strong-password");
+    expect(secrets.config).toEqual(sampleConfig);
+    expect(secrets.authSession).toEqual(authSession);
+
+    const updatedSession: StoredAuthSession = {
+      ...authSession,
+      refreshToken: "rotated-refresh-token",
+    };
+    const rotatedEnvelope = await reencryptWithSessionKey(
+      secrets,
+      sampleConfig,
+      updatedSession
+    );
+    const decryptedAfterRotate = await decryptFirebaseSecrets(
+      rotatedEnvelope,
+      "my-strong-password"
+    );
+    expect(decryptedAfterRotate.authSession?.refreshToken).toBe(
+      "rotated-refresh-token"
     );
   });
 });

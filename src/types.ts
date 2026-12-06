@@ -8,6 +8,13 @@ export interface FirebaseWebConfig {
   databaseId: string;
 }
 
+export interface StoredAuthSession {
+  uid: string;
+  email: string | null;
+  emailVerified: boolean;
+  refreshToken: string;
+}
+
 export interface EncryptedConfigEnvelope {
   v: 1;
   kdf: "PBKDF2-SHA256";
@@ -93,7 +100,6 @@ export const DEFAULT_MAX_FILE_BYTES = 700_000;
 export const FIRESTORE_SAFE_CONTENT_LIMIT = 950_000;
 
 export const DEFAULT_EXCLUDE_PATTERNS = [
-  ".obsidian/**",
   ".trash/**",
   "**/.DS_Store",
   "**/Thumbs.db",

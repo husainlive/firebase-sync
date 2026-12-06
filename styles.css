@@ -139,10 +139,9 @@
   line-height: 1.5;
 }
 
-.fbsync-guide-body h4 {
-  margin: 12px 0 6px 0;
-  font-size: var(--font-ui-small);
-  color: var(--text-normal);
+.fbsync-guide-body .setting-item-heading {
+  padding: 10px 0 4px 0;
+  border-top: none;
 }
 
 .fbsync-guide-body ol {

@@ -73,7 +73,7 @@ export class FirebaseSyncSettingTab extends PluginSettingTab {
 
     const body = details.createDiv({ cls: "fbsync-guide-body" });
 
-    body.createEl("h4", { text: "Step 1: Create your Firebase project" });
+    new Setting(body).setName("Step 1: Create your Firebase project").setHeading();
     const step1 = body.createEl("ol");
     const li1 = step1.createEl("li");
     li1.appendText("Open ");
@@ -92,7 +92,7 @@ export class FirebaseSyncSettingTab extends PluginSettingTab {
       text: "Go to Build -> Firestore Database and click Create database (Standard or Enterprise edition).",
     });
 
-    body.createEl("h4", { text: "Step 2: Publish private security rules" });
+    new Setting(body).setName("Step 2: Publish private security rules").setHeading();
     const step2 = body.createEl("ol");
     step2.createEl("li", {
       text: "Scroll to Secure Firestore rules below and click Copy rules (optionally toggle Require verified email in rules first).",
@@ -101,7 +101,9 @@ export class FirebaseSyncSettingTab extends PluginSettingTab {
       text: "In Firebase Console, open Firestore Database -> Rules, paste the rules, and click Publish.",
     });
 
-    body.createEl("h4", { text: "Step 3: Encrypt config, connect, and sync" });
+    new Setting(body)
+      .setName("Step 3: Encrypt config, connect, and sync")
+      .setHeading();
     const step3 = body.createEl("ol");
     step3.createEl("li", {
       text: "Paste your config under Quick paste Firebase config and click Load snippet (or fill the fields manually).",
@@ -116,7 +118,9 @@ export class FirebaseSyncSettingTab extends PluginSettingTab {
       text: "Click Test connection and rules, then Sync now (or run Sync vault now from the command palette).",
     });
 
-    body.createEl("h4", { text: "Adding a second device (desktop or mobile)" });
+    new Setting(body)
+      .setName("Adding a second device (desktop or mobile)")
+      .setHeading();
     const tip = body.createEl("p", { cls: "fbsync-guide-note" });
     tip.setText(
       "Install this plugin on your second device, enter the same Firebase config with a local encryption password, and sign in with the same email and password. Each user's notes stay strictly isolated under /users/{uid}/files/{fileId}, and concurrent edits preserve both versions via a conflict copy."
@@ -205,36 +209,42 @@ export class FirebaseSyncSettingTab extends PluginSettingTab {
         cls: "mod-cta",
       });
       syncBtn.disabled = !configReady || !user || this.plugin.isSyncing();
-      syncBtn.addEventListener("click", async () => {
-        await this.plugin.triggerManualSync();
-        this.display();
+      syncBtn.addEventListener("click", () => {
+        void (async () => {
+          await this.plugin.triggerManualSync();
+          this.display();
+        })();
       });
 
       const testBtn = actions.createEl("button", {
         text: "Test connection and rules",
       });
       testBtn.disabled = !configReady || !user;
-      testBtn.addEventListener("click", async () => {
+      testBtn.addEventListener("click", () => {
         if (!user) return;
-        try {
-          await this.plugin.firebaseService.testConnection(user.uid);
-          new Notice("Firebase connection & Firestore rules verified!");
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          new Notice(`Connection/Rules test failed: ${msg}`, 8000);
-        }
+        void (async () => {
+          try {
+            await this.plugin.firebaseService.testConnection(user.uid);
+            new Notice("Firebase connection & Firestore rules verified!");
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            new Notice(`Connection/Rules test failed: ${msg}`, 8000);
+          }
+        })();
       });
 
       if (isEncrypted) {
         const lockBtn = actions.createEl("button", {
           text: "Lock config",
         });
-        lockBtn.addEventListener("click", async () => {
-          await this.plugin.lockConfig();
-          this.draftConfig = { ...DEFAULT_FIREBASE_CONFIG };
-          this.draftLoaded = false;
-          new Notice("Firebase configuration locked.");
-          this.display();
+        lockBtn.addEventListener("click", () => {
+          void (async () => {
+            await this.plugin.lockConfig();
+            this.draftConfig = { ...DEFAULT_FIREBASE_CONFIG };
+            this.draftLoaded = false;
+            new Notice("Firebase configuration locked.");
+            this.display();
+          })();
         });
       }
     }
@@ -705,9 +715,11 @@ export class FirebaseSyncSettingTab extends PluginSettingTab {
       text: "Copy rules",
       cls: "mod-cta",
     });
-    copyBtn.addEventListener("click", async () => {
-      await navigator.clipboard.writeText(rulesText);
-      new Notice("Firestore security rules copied to clipboard!");
+    copyBtn.addEventListener("click", () => {
+      void (async () => {
+        await navigator.clipboard.writeText(rulesText);
+        new Notice("Firestore security rules copied to clipboard!");
+      })();
     });
 
     const pre = rulesContainer.createEl("pre", { cls: "fbsync-rules-pre" });

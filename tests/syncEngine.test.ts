@@ -119,7 +119,7 @@ describe("SyncEngine 3-way synchronization", () => {
     let settingsA = makeSettings("dev_aaaa1111");
     const engineA = new SyncEngine(vaultA, remote);
 
-    const resA1 = await engineA.sync("user1", settingsA, "desktop");
+    const resA1 = await engineA.sync("user1", settingsA, "desktop", [".obsidian/**"]);
     settingsA = { ...settingsA, syncManifest: resA1.updatedManifest };
     expect(resA1.summary.uploaded).toBe(1);
     expect(resA1.summary.errors).toHaveLength(0);

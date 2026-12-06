@@ -1,4 +1,4 @@
-import { Notice, Platform, Plugin, TAbstractFile } from "obsidian";
+import { Notice, Platform, Plugin, TAbstractFile, normalizePath } from "obsidian";
 import { FirebaseService } from "./firebase/firebaseService";
 import { ObsidianVaultAdapter } from "./sync/obsidianVaultAdapter";
 import { SyncEngine } from "./sync/syncEngine";
@@ -7,15 +7,18 @@ import {
   DEFAULT_SETTINGS,
   FirebaseSyncSettings,
   FirebaseWebConfig,
+  StoredAuthSession,
   SyncStatusState,
   SyncSummary,
 } from "./types";
 import { FirebaseSyncSettingTab } from "./ui/settingsTab";
 import { UnlockConfigModal, UnlockModalCallbacks } from "./ui/unlockModal";
 import {
-  decryptFirebaseConfig,
+  DecryptedVaultSecrets,
+  decryptFirebaseSecrets,
   encryptFirebaseConfig,
   isEncryptedConfigEnvelope,
+  reencryptWithSessionKey,
 } from "./utils/configCrypto";
 import { isFirebaseConfigComplete } from "./utils/configParser";
 import { generateDeviceId } from "./utils/crypto";
@@ -26,10 +29,12 @@ export default class FirebaseSyncPlugin extends Plugin {
   firebaseService = new FirebaseService();
 
   private runtimeConfig: FirebaseWebConfig | null = null;
+  private runtimeSecrets: DecryptedVaultSecrets | null = null;
   private syncEngine: SyncEngine | null = null;
   private statusBarEl: HTMLElement | null = null;
   private syncing = false;
   private pendingResync = false;
+  private persistingSession = false;
   private startupTimer: number | null = null;
   private debounceTimer: number | null = null;
   private periodicTimer: number | null = null;
@@ -49,15 +54,15 @@ export default class FirebaseSyncPlugin extends Plugin {
     });
     this.setStatus("unconfigured");
 
-    this.addRibbonIcon("refresh-cw", "Sync vault now", async () => {
-      await this.triggerManualSync();
+    this.addRibbonIcon("refresh-cw", "Sync vault now", () => {
+      void this.triggerManualSync();
     });
 
     this.addCommand({
       id: "sync-now",
       name: "Sync vault now",
-      callback: async () => {
-        await this.triggerManualSync();
+      callback: () => {
+        void this.triggerManualSync();
       },
     });
 
@@ -94,6 +99,7 @@ export default class FirebaseSyncPlugin extends Plugin {
   onunload(): void {
     this.clearTimers();
     this.runtimeConfig = null;
+    this.runtimeSecrets = null;
     void this.firebaseService.dispose();
   }
 
@@ -106,7 +112,10 @@ export default class FirebaseSyncPlugin extends Plugin {
   }
 
   isConfigLocked(): boolean {
-    return this.hasEncryptedConfig() && !isFirebaseConfigComplete(this.runtimeConfig ?? undefined);
+    return (
+      this.hasEncryptedConfig() &&
+      !isFirebaseConfigComplete(this.runtimeConfig ?? undefined)
+    );
   }
 
   hasPlaintextConfig(): boolean {
@@ -120,7 +129,10 @@ export default class FirebaseSyncPlugin extends Plugin {
     if (isFirebaseConfigComplete(this.runtimeConfig ?? undefined)) {
       return this.runtimeConfig;
     }
-    if (!this.hasEncryptedConfig() && isFirebaseConfigComplete(this.settings.firebaseConfig ?? undefined)) {
+    if (
+      !this.hasEncryptedConfig() &&
+      isFirebaseConfigComplete(this.settings.firebaseConfig ?? undefined)
+    ) {
       return this.settings.firebaseConfig;
     }
     return null;
@@ -134,10 +146,11 @@ export default class FirebaseSyncPlugin extends Plugin {
     config: FirebaseWebConfig,
     password: string
   ): Promise<void> {
-    const envelope = await encryptFirebaseConfig(config, password);
+    const existingSession = this.firebaseService.getStoredSession();
+    const envelope = await encryptFirebaseConfig(config, password, existingSession);
     this.settings.encryptedFirebaseConfig = envelope;
-    // Remove plaintext config from data.json so credentials never sit unencrypted on disk.
     this.settings.firebaseConfig = null;
+    this.runtimeSecrets = await decryptFirebaseSecrets(envelope, password);
     this.runtimeConfig = { ...config };
     await this.saveSettings();
     await this.reinitializeFirebase();
@@ -147,22 +160,25 @@ export default class FirebaseSyncPlugin extends Plugin {
     if (!this.settings.encryptedFirebaseConfig) {
       throw new Error("No encrypted Firebase config found.");
     }
-    const decrypted = await decryptFirebaseConfig(
+    const secrets = await decryptFirebaseSecrets(
       this.settings.encryptedFirebaseConfig,
       password
     );
-    this.runtimeConfig = decrypted;
+    this.runtimeSecrets = secrets;
+    this.runtimeConfig = secrets.config;
     await this.reinitializeFirebase();
   }
 
   async lockConfig(): Promise<void> {
     this.runtimeConfig = null;
+    this.runtimeSecrets = null;
     await this.firebaseService.dispose();
     this.updateStatusFromAuth();
   }
 
   async clearStoredConfig(): Promise<void> {
     this.runtimeConfig = null;
+    this.runtimeSecrets = null;
     this.settings.encryptedFirebaseConfig = null;
     this.settings.firebaseConfig = null;
     await this.saveSettings();
@@ -178,7 +194,9 @@ export default class FirebaseSyncPlugin extends Plugin {
       firebaseConfig: loaded?.encryptedFirebaseConfig
         ? null
         : loaded?.firebaseConfig ?? null,
-      encryptedFirebaseConfig: isEncryptedConfigEnvelope(loaded?.encryptedFirebaseConfig)
+      encryptedFirebaseConfig: isEncryptedConfigEnvelope(
+        loaded?.encryptedFirebaseConfig
+      )
         ? loaded.encryptedFirebaseConfig
         : null,
       excludePatterns:
@@ -188,7 +206,10 @@ export default class FirebaseSyncPlugin extends Plugin {
       syncManifest: loaded?.syncManifest ?? {},
     };
 
-    if (!this.settings.encryptedFirebaseConfig && isFirebaseConfigComplete(this.settings.firebaseConfig ?? undefined)) {
+    if (
+      !this.settings.encryptedFirebaseConfig &&
+      isFirebaseConfigComplete(this.settings.firebaseConfig ?? undefined)
+    ) {
       this.runtimeConfig = this.settings.firebaseConfig;
     }
 
@@ -210,13 +231,47 @@ export default class FirebaseSyncPlugin extends Plugin {
       return;
     }
 
-    const initialized = await this.firebaseService.initialize(activeConfig, () => {
-      this.updateStatusFromAuth();
-    });
-    if (!initialized) {
-      this.updateStatusFromAuth();
-    } else {
-      this.updateStatusFromAuth();
+    const restoredSession =
+      this.runtimeSecrets?.authSession ?? this.firebaseService.getStoredSession();
+
+    await this.firebaseService.initialize(
+      activeConfig,
+      restoredSession,
+      (_user, storedSession) => {
+        void this.handleSessionUpdate(storedSession);
+        this.updateStatusFromAuth();
+      }
+    );
+    this.updateStatusFromAuth();
+  }
+
+  private async handleSessionUpdate(
+    storedSession: StoredAuthSession | null
+  ): Promise<void> {
+    if (!this.runtimeSecrets || !this.runtimeConfig || this.persistingSession) {
+      return;
+    }
+
+    const prevJson = JSON.stringify(this.runtimeSecrets.authSession);
+    const nextJson = JSON.stringify(storedSession);
+    if (prevJson === nextJson) {
+      return;
+    }
+
+    this.persistingSession = true;
+    try {
+      this.runtimeSecrets = {
+        ...this.runtimeSecrets,
+        authSession: storedSession,
+      };
+      this.settings.encryptedFirebaseConfig = await reencryptWithSessionKey(
+        this.runtimeSecrets,
+        this.runtimeConfig,
+        storedSession
+      );
+      await this.saveSettings();
+    } finally {
+      this.persistingSession = false;
     }
   }
 
@@ -258,8 +313,8 @@ export default class FirebaseSyncPlugin extends Plugin {
   async triggerManualSync(): Promise<void> {
     if (this.isConfigLocked()) {
       this.openUnlockModal({
-        onUnlocked: async () => {
-          await this.runSync({ silentIfSignedOut: false });
+        onUnlocked: () => {
+          void this.runSync({ silentIfSignedOut: false });
         },
       });
       return;
@@ -271,8 +326,8 @@ export default class FirebaseSyncPlugin extends Plugin {
     if (this.isConfigLocked()) {
       if (!options.silentIfSignedOut) {
         this.openUnlockModal({
-          onUnlocked: async () => {
-            await this.runSync({ silentIfSignedOut: false });
+          onUnlocked: () => {
+            void this.runSync({ silentIfSignedOut: false });
           },
         });
       }
@@ -282,7 +337,9 @@ export default class FirebaseSyncPlugin extends Plugin {
 
     if (!isFirebaseConfigComplete(this.getActiveConfig() ?? undefined)) {
       if (!options.silentIfSignedOut) {
-        new Notice("Firebase Sync: Configure your Firebase project in plugin settings first.");
+        new Notice(
+          "Firebase Sync: Configure your Firebase project in plugin settings first."
+        );
       }
       this.setStatus("unconfigured");
       return null;
@@ -309,7 +366,10 @@ export default class FirebaseSyncPlugin extends Plugin {
 
     try {
       const platform = Platform.isMobile ? "mobile" : "desktop";
-      const result = await this.syncEngine.sync(user.uid, this.settings, platform);
+      const configDir = normalizePath(this.app.vault.configDir);
+      const result = await this.syncEngine.sync(user.uid, this.settings, platform, [
+        `${configDir}/**`,
+      ]);
 
       this.settings.syncManifest = result.updatedManifest;
       this.settings.lastSyncTimestamp = Date.now();
@@ -371,7 +431,15 @@ export default class FirebaseSyncPlugin extends Plugin {
   private registerVaultWatchers(): void {
     const onVaultChange = (file: TAbstractFile) => {
       if (this.syncing || !this.settings.syncOnFileChange) return;
-      if (isPathExcluded(file.path, this.settings.excludePatterns)) return;
+      const configDir = normalizePath(this.app.vault.configDir);
+      const normalizedPath = normalizePath(file.path);
+      if (
+        normalizedPath === configDir ||
+        normalizedPath.startsWith(`${configDir}/`)
+      ) {
+        return;
+      }
+      if (isPathExcluded(normalizedPath, this.settings.excludePatterns)) return;
       this.scheduleDebouncedSync();
     };
 

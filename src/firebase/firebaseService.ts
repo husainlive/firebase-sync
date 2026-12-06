@@ -1,33 +1,15 @@
-import { FirebaseApp, deleteApp, getApps, initializeApp } from "firebase/app";
+import { requestUrl } from "obsidian";
 import {
-  Auth,
-  User,
-  browserLocalPersistence,
-  createUserWithEmailAndPassword,
-  getAuth,
-  inMemoryPersistence,
-  indexedDBLocalPersistence,
-  initializeAuth,
-  onAuthStateChanged,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
-  signOut,
-} from "firebase/auth";
-import {
-  Firestore,
-  collection,
-  doc,
-  getDocs,
-  getFirestore,
-  limit,
-  query,
-  serverTimestamp,
-  setDoc,
-  terminate,
-} from "firebase/firestore";
-import { FileEncoding, FirebaseWebConfig, RemoteVaultFile } from "../types";
+  FileEncoding,
+  FirebaseWebConfig,
+  RemoteVaultFile,
+  StoredAuthSession,
+} from "../types";
 import { isFirebaseConfigComplete } from "../utils/configParser";
+
+const IDENTITY_TOOLKIT_BASE = "https://identitytoolkit.googleapis.com/v1";
+const SECURE_TOKEN_URL = "https://securetoken.googleapis.com/v1/token";
+const FIRESTORE_BASE = "https://firestore.googleapis.com/v1";
 
 export interface AuthUserInfo {
   uid: string;
@@ -59,219 +41,281 @@ export interface RemoteStore {
   ): Promise<void>;
 }
 
-const APP_NAME = "firebase-sync";
+interface ActiveSessionState extends StoredAuthSession {
+  idToken: string;
+  expiresAtMs: number;
+}
+
+interface FirestoreFieldValue {
+  stringValue?: string;
+  integerValue?: string;
+  booleanValue?: boolean;
+  timestampValue?: string;
+}
+
+interface FirestoreDocument {
+  name?: string;
+  fields?: Record<string, FirestoreFieldValue>;
+}
+
+interface FirestoreListResponse {
+  documents?: FirestoreDocument[];
+  nextPageToken?: string;
+}
 
 export class FirebaseService implements RemoteStore {
-  private app: FirebaseApp | null = null;
-  private auth: Auth | null = null;
-  private db: Firestore | null = null;
-  private activeConfigSignature = "";
-  private authUnsubscribe: (() => void) | null = null;
+  private config: FirebaseWebConfig | null = null;
+  private session: ActiveSessionState | null = null;
+  private onSessionChanged?: (
+    user: AuthUserInfo | null,
+    storedSession: StoredAuthSession | null
+  ) => void;
 
   isInitialized(): boolean {
-    return Boolean(this.app && this.auth && this.db);
+    return isFirebaseConfigComplete(this.config ?? undefined);
   }
 
   getCurrentUser(): AuthUserInfo | null {
-    const user = this.auth?.currentUser;
-    if (!user) return null;
-    return toAuthUserInfo(user);
+    if (!this.session) return null;
+    return {
+      uid: this.session.uid,
+      email: this.session.email,
+      emailVerified: this.session.emailVerified,
+    };
+  }
+
+  getStoredSession(): StoredAuthSession | null {
+    if (!this.session) return null;
+    return {
+      uid: this.session.uid,
+      email: this.session.email,
+      emailVerified: this.session.emailVerified,
+      refreshToken: this.session.refreshToken,
+    };
   }
 
   async initialize(
     config: FirebaseWebConfig,
-    onUserChanged?: (user: AuthUserInfo | null) => void
+    restoredSession: StoredAuthSession | null = null,
+    onSessionChanged?: (
+      user: AuthUserInfo | null,
+      storedSession: StoredAuthSession | null
+    ) => void
   ): Promise<boolean> {
+    this.onSessionChanged = onSessionChanged;
+
     if (!isFirebaseConfigComplete(config)) {
       await this.dispose();
-      onUserChanged?.(null);
       return false;
     }
 
-    const signature = JSON.stringify({
-      apiKey: config.apiKey,
-      authDomain: config.authDomain,
-      projectId: config.projectId,
-      storageBucket: config.storageBucket,
-      messagingSenderId: config.messagingSenderId,
-      appId: config.appId,
-      databaseId: config.databaseId || "(default)",
-    });
-
-    if (this.app && this.activeConfigSignature === signature) {
-      return true;
-    }
-
-    await this.dispose();
-
-    const existing = getApps().find((candidate) => candidate.name === APP_NAME);
-    if (existing) {
-      await deleteApp(existing);
-    }
-
-    const firebaseConfig: Record<string, string> = {
+    this.config = {
       apiKey: config.apiKey.trim(),
       authDomain: config.authDomain.trim(),
       projectId: config.projectId.trim(),
+      storageBucket: config.storageBucket.trim(),
+      messagingSenderId: config.messagingSenderId.trim(),
       appId: config.appId.trim(),
+      databaseId: config.databaseId.trim() || "(default)",
     };
-    if (config.storageBucket.trim()) {
-      firebaseConfig.storageBucket = config.storageBucket.trim();
-    }
-    if (config.messagingSenderId.trim()) {
-      firebaseConfig.messagingSenderId = config.messagingSenderId.trim();
-    }
 
-    this.app = initializeApp(firebaseConfig, APP_NAME);
-
-    try {
-      this.auth = initializeAuth(this.app, {
-        persistence: [
-          indexedDBLocalPersistence,
-          browserLocalPersistence,
-          inMemoryPersistence,
-        ],
-      });
-    } catch {
-      this.auth = getAuth(this.app);
-    }
-
-    const databaseId = config.databaseId.trim();
-    this.db =
-      databaseId && databaseId !== "(default)"
-        ? getFirestore(this.app, databaseId)
-        : getFirestore(this.app);
-
-    this.activeConfigSignature = signature;
-
-    if (onUserChanged) {
-      this.authUnsubscribe = onAuthStateChanged(this.auth, (user) => {
-        onUserChanged(user ? toAuthUserInfo(user) : null);
-      });
+    if (restoredSession) {
+      this.session = {
+        ...restoredSession,
+        idToken: "",
+        expiresAtMs: 0,
+      };
+      try {
+        await this.ensureFreshIdToken();
+        await this.reloadCurrentUser();
+      } catch {
+        // Keep session metadata only if refresh succeeded; otherwise clear stale session.
+        if (!this.session?.idToken) {
+          this.session = null;
+        }
+      }
+    } else {
+      this.session = null;
     }
 
+    this.notifySessionChanged();
     return true;
   }
 
   async dispose(): Promise<void> {
-    if (this.authUnsubscribe) {
-      this.authUnsubscribe();
-      this.authUnsubscribe = null;
-    }
-    if (this.db) {
-      try {
-        await terminate(this.db);
-      } catch {
-        // Ignore terminate errors if Firestore was idle or already closed.
-      }
-      this.db = null;
-    }
-    this.auth = null;
-    if (this.app) {
-      try {
-        await deleteApp(this.app);
-      } catch {
-        // Ignore cleanup errors.
-      }
-      this.app = null;
-    }
-    this.activeConfigSignature = "";
+    this.config = null;
+    this.session = null;
+    this.notifySessionChanged();
   }
 
   async signIn(email: string, password: string): Promise<AuthUserInfo> {
-    const auth = this.requireAuth();
-    const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
-    return toAuthUserInfo(credential.user);
+    const cfg = this.requireConfig();
+    const data = await this.postJson(
+      `${IDENTITY_TOOLKIT_BASE}/accounts:signInWithPassword?key=${encodeURIComponent(
+        cfg.apiKey
+      )}`,
+      {
+        email: email.trim(),
+        password,
+        returnSecureToken: true,
+      }
+    );
+
+    this.applyAuthResponse(data);
+    await this.reloadCurrentUser();
+    const user = this.getCurrentUser();
+    if (!user) {
+      throw new Error("Sign-in succeeded but user session could not be established.");
+    }
+    return user;
   }
 
   async signUp(email: string, password: string): Promise<AuthUserInfo> {
-    const auth = this.requireAuth();
-    const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
-    return toAuthUserInfo(credential.user);
+    const cfg = this.requireConfig();
+    const data = await this.postJson(
+      `${IDENTITY_TOOLKIT_BASE}/accounts:signUp?key=${encodeURIComponent(
+        cfg.apiKey
+      )}`,
+      {
+        email: email.trim(),
+        password,
+        returnSecureToken: true,
+      }
+    );
+
+    this.applyAuthResponse(data);
+    await this.reloadCurrentUser();
+    const user = this.getCurrentUser();
+    if (!user) {
+      throw new Error("Account creation succeeded but user session could not be established.");
+    }
+    return user;
   }
 
   async signOutUser(): Promise<void> {
-    if (!this.auth) return;
-    await signOut(this.auth);
+    this.session = null;
+    this.notifySessionChanged();
   }
 
   async sendVerificationEmail(): Promise<void> {
-    const auth = this.requireAuth();
-    if (!auth.currentUser) {
-      throw new Error("No user is currently signed in.");
-    }
-    await sendEmailVerification(auth.currentUser);
+    const cfg = this.requireConfig();
+    const idToken = await this.ensureFreshIdToken();
+    await this.postJson(
+      `${IDENTITY_TOOLKIT_BASE}/accounts:sendOobCode?key=${encodeURIComponent(
+        cfg.apiKey
+      )}`,
+      {
+        requestType: "VERIFY_EMAIL",
+        idToken,
+      }
+    );
   }
 
   async reloadCurrentUser(): Promise<AuthUserInfo | null> {
-    if (!this.auth?.currentUser) return null;
-    await this.auth.currentUser.reload();
-    return toAuthUserInfo(this.auth.currentUser);
+    if (!this.session) return null;
+    const cfg = this.requireConfig();
+    const idToken = await this.ensureFreshIdToken();
+    const data = await this.postJson(
+      `${IDENTITY_TOOLKIT_BASE}/accounts:lookup?key=${encodeURIComponent(
+        cfg.apiKey
+      )}`,
+      { idToken }
+    );
+
+    const users = data.users;
+    if (Array.isArray(users) && users.length > 0 && isRecord(users[0])) {
+      const userObj = users[0];
+      this.session = {
+        ...this.session,
+        email:
+          typeof userObj.email === "string" ? userObj.email : this.session.email,
+        emailVerified: userObj.emailVerified === true,
+      };
+      this.notifySessionChanged();
+    }
+    return this.getCurrentUser();
   }
 
   async sendPasswordReset(email: string): Promise<void> {
-    const auth = this.requireAuth();
-    await sendPasswordResetEmail(auth, email.trim());
+    const cfg = this.requireConfig();
+    await this.postJson(
+      `${IDENTITY_TOOLKIT_BASE}/accounts:sendOobCode?key=${encodeURIComponent(
+        cfg.apiKey
+      )}`,
+      {
+        requestType: "PASSWORD_RESET",
+        email: email.trim(),
+      }
+    );
   }
 
   async testConnection(uid: string): Promise<number> {
-    const db = this.requireDb();
-    const filesCol = collection(db, "users", uid, "files");
-    const snap = await getDocs(query(filesCol, limit(1)));
-    return snap.size;
+    const idToken = await this.ensureFreshIdToken();
+    const docsUrl = this.getDatabaseDocumentsUrl();
+    const data = await this.requestFirestoreJson(
+      "GET",
+      `${docsUrl}/users/${encodeURIComponent(uid)}/files?pageSize=1`,
+      idToken
+    );
+    const docs = Array.isArray(data.documents) ? data.documents : [];
+    return docs.length;
   }
 
   async fetchAllFiles(uid: string): Promise<RemoteVaultFile[]> {
-    const db = this.requireDb();
-    const filesCol = collection(db, "users", uid, "files");
-    const snapshot = await getDocs(filesCol);
+    const idToken = await this.ensureFreshIdToken();
+    const docsUrl = this.getDatabaseDocumentsUrl();
+    const baseCollectionUrl = `${docsUrl}/users/${encodeURIComponent(uid)}/files`;
     const result: RemoteVaultFile[] = [];
 
-    snapshot.forEach((docSnap) => {
-      const data = docSnap.data();
-      if (
-        typeof data.path === "string" &&
-        typeof data.content === "string" &&
-        (data.encoding === "utf8" || data.encoding === "base64") &&
-        typeof data.contentHash === "string" &&
-        typeof data.size === "number" &&
-        typeof data.mtime === "number" &&
-        typeof data.deleted === "boolean" &&
-        typeof data.updatedBy === "string" &&
-        typeof data.version === "number"
-      ) {
-        result.push({
-          fileId: docSnap.id,
-          path: data.path,
-          content: data.content,
-          encoding: data.encoding,
-          contentHash: data.contentHash,
-          size: data.size,
-          mtime: data.mtime,
-          deleted: data.deleted,
-          updatedBy: data.updatedBy,
-          version: data.version,
-        });
+    let pageToken: string | undefined;
+    do {
+      const pageQuery = pageToken
+        ? `?pageSize=300&pageToken=${encodeURIComponent(pageToken)}`
+        : "?pageSize=300";
+      const raw = await this.requestFirestoreJson(
+        "GET",
+        `${baseCollectionUrl}${pageQuery}`,
+        idToken
+      );
+      const parsed = raw as FirestoreListResponse;
+      const documents = Array.isArray(parsed.documents) ? parsed.documents : [];
+
+      for (const docItem of documents) {
+        const mapped = mapFirestoreDocumentToVaultFile(docItem);
+        if (mapped) {
+          result.push(mapped);
+        }
       }
-    });
+
+      pageToken =
+        typeof parsed.nextPageToken === "string" && parsed.nextPageToken.length > 0
+          ? parsed.nextPageToken
+          : undefined;
+    } while (pageToken);
 
     return result;
   }
 
   async upsertFile(uid: string, file: UpsertRemoteFileInput): Promise<void> {
-    const db = this.requireDb();
-    const fileDocRef = doc(db, "users", uid, "files", file.fileId);
-    await setDoc(fileDocRef, {
-      path: file.path,
-      content: file.content,
-      encoding: file.encoding,
-      contentHash: file.contentHash,
-      size: Math.max(0, Math.trunc(file.size)),
-      mtime: Math.max(0, Math.trunc(file.mtime)),
-      deleted: file.deleted,
-      updatedBy: file.updatedBy,
-      updatedAt: serverTimestamp(),
-      version: Math.max(1, Math.trunc(file.version)),
+    const idToken = await this.ensureFreshIdToken();
+    const docsUrl = this.getDatabaseDocumentsUrl();
+    const docUrl = `${docsUrl}/users/${encodeURIComponent(
+      uid
+    )}/files/${encodeURIComponent(file.fileId)}`;
+
+    await this.requestFirestoreJson("PATCH", docUrl, idToken, {
+      fields: {
+        path: { stringValue: file.path },
+        content: { stringValue: file.content },
+        encoding: { stringValue: file.encoding },
+        contentHash: { stringValue: file.contentHash },
+        size: { integerValue: String(Math.max(0, Math.trunc(file.size))) },
+        mtime: { integerValue: String(Math.max(0, Math.trunc(file.mtime))) },
+        deleted: { booleanValue: file.deleted },
+        updatedBy: { stringValue: file.updatedBy },
+        updatedAt: { timestampValue: new Date().toISOString() },
+        version: { integerValue: String(Math.max(1, Math.trunc(file.version))) },
+      },
     });
   }
 
@@ -281,37 +325,241 @@ export class FirebaseService implements RemoteStore {
     deviceName: string,
     platform: string
   ): Promise<void> {
-    const db = this.requireDb();
+    const idToken = await this.ensureFreshIdToken();
+    const docsUrl = this.getDatabaseDocumentsUrl();
     const safeDeviceId = deviceId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 128);
     const safeName = (deviceName.trim() || "Obsidian Device").slice(0, 100);
     const safePlatform = (platform.trim() || "unknown").slice(0, 40);
-    const deviceDocRef = doc(db, "users", uid, "devices", safeDeviceId);
-    await setDoc(deviceDocRef, {
-      deviceName: safeName,
-      platform: safePlatform,
-      lastSeenAt: serverTimestamp(),
+    const docUrl = `${docsUrl}/users/${encodeURIComponent(
+      uid
+    )}/devices/${encodeURIComponent(safeDeviceId)}`;
+
+    await this.requestFirestoreJson("PATCH", docUrl, idToken, {
+      fields: {
+        deviceName: { stringValue: safeName },
+        platform: { stringValue: safePlatform },
+        lastSeenAt: { timestampValue: new Date().toISOString() },
+      },
     });
   }
 
-  private requireAuth(): Auth {
-    if (!this.auth) {
-      throw new Error("Firebase is not initialized. Save a valid Firebase config first.");
+  private async ensureFreshIdToken(): Promise<string> {
+    if (!this.session) {
+      throw new Error("You are signed out. Sign in via plugin settings first.");
     }
-    return this.auth;
+    if (this.session.idToken && Date.now() < this.session.expiresAtMs - 60_000) {
+      return this.session.idToken;
+    }
+
+    const cfg = this.requireConfig();
+    const response = await requestUrl({
+      url: `${SECURE_TOKEN_URL}?key=${encodeURIComponent(cfg.apiKey)}`,
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(
+        this.session.refreshToken
+      )}`,
+      throw: false,
+    });
+
+    const parsed = parseJsonRecord(response.text);
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(extractApiErrorMessage(parsed, response.status));
+    }
+
+    const idToken = readStringField(parsed, "id_token");
+    const refreshToken = readStringField(parsed, "refresh_token");
+    const expiresInSec = Number.parseInt(
+      readStringField(parsed, "expires_in") || "3600",
+      10
+    );
+
+    if (!idToken || !refreshToken) {
+      throw new Error("Failed to refresh Firebase authentication token.");
+    }
+
+    this.session = {
+      ...this.session,
+      idToken,
+      refreshToken,
+      expiresAtMs:
+        Date.now() + (Number.isFinite(expiresInSec) ? expiresInSec : 3600) * 1000,
+    };
+    this.notifySessionChanged();
+    return idToken;
   }
 
-  private requireDb(): Firestore {
-    if (!this.db) {
-      throw new Error("Firestore is not initialized. Save a valid Firebase config first.");
+  private applyAuthResponse(data: Record<string, unknown>): void {
+    const uid = readStringField(data, "localId");
+    const idToken = readStringField(data, "idToken");
+    const refreshToken = readStringField(data, "refreshToken");
+    const email = readStringField(data, "email") || null;
+    const expiresInSec = Number.parseInt(
+      readStringField(data, "expiresIn") || "3600",
+      10
+    );
+
+    if (!uid || !idToken || !refreshToken) {
+      throw new Error("Invalid authentication response from Firebase.");
     }
-    return this.db;
+
+    this.session = {
+      uid,
+      email,
+      emailVerified: false,
+      refreshToken,
+      idToken,
+      expiresAtMs:
+        Date.now() + (Number.isFinite(expiresInSec) ? expiresInSec : 3600) * 1000,
+    };
+    this.notifySessionChanged();
+  }
+
+  private notifySessionChanged(): void {
+    this.onSessionChanged?.(this.getCurrentUser(), this.getStoredSession());
+  }
+
+  private async postJson(
+    url: string,
+    body: Record<string, unknown>
+  ): Promise<Record<string, unknown>> {
+    const response = await requestUrl({
+      url,
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+      throw: false,
+    });
+
+    const parsed = parseJsonRecord(response.text);
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(extractApiErrorMessage(parsed, response.status));
+    }
+    return parsed;
+  }
+
+  private async requestFirestoreJson(
+    method: "GET" | "PATCH",
+    url: string,
+    idToken: string,
+    body?: Record<string, unknown>
+  ): Promise<Record<string, unknown>> {
+    const response = await requestUrl({
+      url,
+      method,
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      throw: false,
+    });
+
+    const parsed = parseJsonRecord(response.text);
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(extractApiErrorMessage(parsed, response.status));
+    }
+    return parsed;
+  }
+
+  private getDatabaseDocumentsUrl(): string {
+    const cfg = this.requireConfig();
+    const projectId = encodeURIComponent(cfg.projectId);
+    const databaseId = encodeURIComponent(cfg.databaseId || "(default)");
+    return `${FIRESTORE_BASE}/projects/${projectId}/databases/${databaseId}/documents`;
+  }
+
+  private requireConfig(): FirebaseWebConfig {
+    if (!this.config || !isFirebaseConfigComplete(this.config)) {
+      throw new Error("Firebase is not initialized. Save a valid Firebase config first.");
+    }
+    return this.config;
   }
 }
 
-function toAuthUserInfo(user: User): AuthUserInfo {
+function mapFirestoreDocumentToVaultFile(
+  docItem: FirestoreDocument
+): RemoteVaultFile | null {
+  if (!docItem.name || !docItem.fields) return null;
+  const slashIdx = docItem.name.lastIndexOf("/");
+  const fileId = slashIdx >= 0 ? docItem.name.slice(slashIdx + 1) : docItem.name;
+  const fields = docItem.fields;
+
+  const path = fields.path?.stringValue;
+  const content = fields.content?.stringValue;
+  const encoding = fields.encoding?.stringValue;
+  const contentHash = fields.contentHash?.stringValue;
+  const sizeRaw = fields.size?.integerValue;
+  const mtimeRaw = fields.mtime?.integerValue;
+  const deleted = fields.deleted?.booleanValue;
+  const updatedBy = fields.updatedBy?.stringValue;
+  const versionRaw = fields.version?.integerValue;
+
+  if (
+    typeof path !== "string" ||
+    typeof content !== "string" ||
+    (encoding !== "utf8" && encoding !== "base64") ||
+    typeof contentHash !== "string" ||
+    typeof sizeRaw !== "string" ||
+    typeof mtimeRaw !== "string" ||
+    typeof deleted !== "boolean" ||
+    typeof updatedBy !== "string" ||
+    typeof versionRaw !== "string"
+  ) {
+    return null;
+  }
+
+  const size = Number.parseInt(sizeRaw, 10);
+  const mtime = Number.parseInt(mtimeRaw, 10);
+  const version = Number.parseInt(versionRaw, 10);
+  if (!Number.isFinite(size) || !Number.isFinite(mtime) || !Number.isFinite(version)) {
+    return null;
+  }
+
   return {
-    uid: user.uid,
-    email: user.email,
-    emailVerified: user.emailVerified,
+    fileId,
+    path,
+    content,
+    encoding,
+    contentHash,
+    size,
+    mtime,
+    deleted,
+    updatedBy,
+    version,
   };
+}
+
+function parseJsonRecord(raw: string): Record<string, unknown> {
+  if (!raw.trim()) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isRecord(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function readStringField(record: Record<string, unknown>, key: string): string {
+  const val = record[key];
+  return typeof val === "string" ? val : "";
+}
+
+function extractApiErrorMessage(
+  parsed: Record<string, unknown>,
+  status: number
+): string {
+  const errorObj = parsed.error;
+  if (isRecord(errorObj) && typeof errorObj.message === "string") {
+    return errorObj.message;
+  }
+  return `Firebase API error (HTTP ${status})`;
 }
