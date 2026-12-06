@@ -1,6 +1,6 @@
 {
   "name": "firebase-sync",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Sync your vault privately across devices using your own Firebase project with strict per-user Firestore security rules.",
   "main": "main.js",
   "scripts": {
